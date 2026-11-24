@@ -572,6 +572,9 @@ class SearchParamSource(ParamSource):
             self.query_params["with-point-in-time-from"] = with_point_in_time_from
         if "clear-blob-cache" in params:
             self.query_params["clear-blob-cache"] = params["clear-blob-cache"]
+        for key in ("blob-cache-reroute", "blob-cache-reroute-timeout"):
+            if key in params:
+                self.query_params[key] = params[key]
         if "assertions" in params:
             if not detailed_results:
                 # for paginated queries the value does not matter because detailed results are always retrieved.

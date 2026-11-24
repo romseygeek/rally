@@ -1039,6 +1039,7 @@ Properties
 * ``pages`` (optional, deprecated): Number of pages to retrieve. If this parameter is present, a scroll query will be executed. If you want to retrieve all result pages, use the value "all". This parameter is deprecated and will be replaced with the ``scroll-search`` operation in a future release.
 * ``results-per-page`` (optional):  Number of documents to retrieve per page. This maps to the Search API's ``size`` parameter, and can be used for scroll and non-scroll searches. Defaults to ``10``
 * ``clear-blob-cache`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache before this operation is issued. The clear request is excluded from the measured request timing. Ignored when not targeting a serverless cluster.
+* ``blob-cache-reroute`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache and then moves all shards from one search node to another search node and waits for a green cluster, so that the new node prewarms its cache. This runs before this operation is issued and is excluded from the measured request timing. It needs at least two search nodes and implies ``clear-blob-cache``. Ignored when not targeting a serverless cluster.\n* ``blob-cache-reroute-timeout`` (optional, defaults to ``10m``): How long to wait for a green cluster after the reroute.
 
 Example::
 
@@ -3228,6 +3229,7 @@ Properties
 * ``body`` (optional): The query body.
 * ``detailed-results`` (optional, defaults to ``false``): Records more detailed meta-data about queries. As it analyzes the corresponding response in more detail, this might incur additional overhead which can skew measurement results.
 * ``clear-blob-cache`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache before this operation is issued. The clear request is excluded from the measured request timing. Ignored when not targeting a serverless cluster.
+* ``blob-cache-reroute`` (optional, defaults to ``false``): When Rally is used against `Elastic Serverless <https://docs.elastic.co/serverless>`_, clears the blob cache and then moves all shards from one search node to another search node and waits for a green cluster, so that the new node prewarms its cache. This runs before this operation is issued and is excluded from the measured request timing. It needs at least two search nodes and implies ``clear-blob-cache``. Ignored when not targeting a serverless cluster.\n* ``blob-cache-reroute-timeout`` (optional, defaults to ``10m``): How long to wait for a green cluster after the reroute.
 
 Example::
 

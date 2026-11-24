@@ -243,13 +243,16 @@ class Runner:
     async def _clear_blob_cache(self, es, params):
         """
         Clears the serverless blob cache before an iteration if the ``clear-blob-cache`` param
-        is set to ``True``. Only applies when running against a serverless target. The clear
+        is set to ``True``. If ``blob-cache-reroute`` is ``True`` the cache is cleared and the search
+        shards are then moved to another search node, so that the new node prewarms its cache.
+        Only applies when running against a serverless target. The clear
         request is issued in its own request context so it is excluded from the calling
         runner's ``service_time`` / ``latency`` measurements. A failed clear re-raises the
         original transport/API error so ``execute_single`` can apply the normal ``--on-error``
         logic for that iteration.
         """
-        if not (self.serverless_mode and params.get("clear-blob-cache", False)):
+        reroute = params.get("blob-cache-reroute", False)
+        if not (self.serverless_mode and (reroute or params.get("clear-blob-cache", False))):
             return
         # pylint: disable=import-outside-toplevel
         import elasticsearch
@@ -261,7 +264,9 @@ class Runner:
         exc = None
         try:
             await es.perform_request(method="POST", path="/_internal/blob_caches/clear")
-        except (elasticsearch.ApiError, elasticsearch.TransportError) as e:
+            if reroute:
+                await self._reroute_search_shards(es, params.get("blob-cache-reroute-timeout", "10m"))
+        except (elasticsearch.ApiError, elasticsearch.TransportError, exceptions.RallyAssertionError) as e:
             exc = e
         finally:
             es.restore_context(token)
@@ -271,6 +276,39 @@ class Runner:
             es.on_request_start()
             es.on_request_end()
             raise exc
+
+    async def _reroute_search_shards(self, es, timeout):
+        """
+        Moves all shards from the search node holding the most shards to another search node, then waits
+        for a green cluster so the new node has prewarmed its cache. Needs at least two search nodes.
+        """
+        nodes = json.load(await es.perform_request(method="GET", path="/_cat/nodes", params={"format": "json", "h": "name,node.role"}))
+        search_nodes = [n["name"] for n in nodes if "s" in n["node.role"]]
+        if len(search_nodes) < 2:
+            raise exceptions.RallyAssertionError(
+                f"[blob-cache-reroute] needs at least two search nodes but found [{len(search_nodes)}]"
+            )
+        shards = json.load(
+            await es.perform_request(method="GET", path="/_cat/shards", params={"format": "json", "h": "index,shard,node,state"})
+        )
+        shards_per_node = {name: [s for s in shards if s["node"] == name and s["state"] == "STARTED"] for name in search_nodes}
+        source = max(search_nodes, key=lambda name: len(shards_per_node[name]))
+        target = next(name for name in search_nodes if name != source)
+        commands = [
+            {"move": {"index": s["index"], "shard": int(s["shard"]), "from_node": source, "to_node": target}}
+            for s in shards_per_node[source]
+        ]
+        if commands:
+            await es.perform_request(method="POST", path="/_cluster/reroute", body={"commands": commands})
+        health = json.load(
+            await es.perform_request(
+                method="GET",
+                path="/_cluster/health",
+                params={"wait_for_status": "green", "wait_for_no_relocating_shards": "true", "timeout": timeout},
+            )
+        )
+        if health.get("timed_out") or health.get("status") != "green":
+            raise exceptions.RallyAssertionError(f"[blob-cache-reroute] cluster not green after reroute within [{timeout}]")
 
 
 class Delegator:
@@ -1254,6 +1292,8 @@ class Query(Runner):
                            defaults to ``None`` and potentially falls back to the global timeout setting.
     * `results-per-page`: Number of results to retrieve per page.  This maps to the Search API's ``size`` parameter, and
                            can be used for paginated and non-paginated searches.  Defaults to ``10``
+    * `blob-cache-reroute` (default: ``False``): On serverless targets, clears the blob cache and moves the search shards to another search node (waiting for green) before this
+      request. Implies `clear-blob-cache`.
     * `clear-blob-cache` (default: ``False``): On serverless targets, clears the blob cache before this
                                                iteration is issued. The clear request is excluded from the
                                                measured time. Ignored on non-serverless targets.
@@ -3348,6 +3388,8 @@ class Esql(Runner):
     * `detailed-results` (default: ``False``): Records more detailed meta-data about queries. As it analyzes the
                                                corresponding response in more detail, this might incur additional
                                                overhead which can skew measurement results.
+    * `blob-cache-reroute` (default: ``False``): On serverless targets, clears the blob cache and moves the search shards to another search node (waiting for green) before this
+      request. Implies `clear-blob-cache`.
     * `clear-blob-cache` (default: ``False``): On serverless targets, clears the blob cache before this
                                                iteration is issued. The clear request is excluded from the
                                                measured time. Ignored on non-serverless targets.

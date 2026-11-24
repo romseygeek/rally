@@ -3469,6 +3469,75 @@ class TestQueryRunner:
         es.on_request_start.assert_called_once()
         es.on_request_end.assert_called_once()
 
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_query_reroutes_search_shards_in_serverless(self, es):
+        es.options.return_value = es
+        token = mock.Mock()
+        es.init_request_context = mock.Mock(return_value=({}, token))
+        es.restore_context = mock.Mock()
+        nodes = [{"name": "idx-0", "node.role": "i"}, {"name": "s-0", "node.role": "s"}, {"name": "s-1", "node.role": "s"}]
+        shards = [
+            {"index": "logs", "shard": "0", "node": "s-0", "state": "STARTED"},
+            {"index": "logs", "shard": "1", "node": "s-0", "state": "STARTED"},
+            {"index": "logs", "shard": "0", "node": "idx-0", "state": "STARTED"},
+        ]
+        es.perform_request = mock.AsyncMock(
+            side_effect=[
+                io.BytesIO(b"{}"),
+                io.BytesIO(json.dumps(nodes).encode()),
+                io.BytesIO(json.dumps(shards).encode()),
+                io.BytesIO(b"{}"),
+                io.BytesIO(b'{"status": "green", "timed_out": false}'),
+                io.BytesIO(b'{"timed_out": false, "took": 5, "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}'),
+            ]
+        )
+
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        query_runner = runner.Query(config=cfg)
+        params = {"operation-type": "search", "index": "_all", "blob-cache-reroute": True, "body": {"query": {"match_all": {}}}}
+
+        async with query_runner:
+            await query_runner(es, params)
+
+        calls = es.perform_request.await_args_list
+        assert calls[0] == mock.call(method="POST", path="/_internal/blob_caches/clear")
+        assert calls[3] == mock.call(
+            method="POST",
+            path="/_cluster/reroute",
+            body={
+                "commands": [
+                    {"move": {"index": "logs", "shard": 0, "from_node": "s-0", "to_node": "s-1"}},
+                    {"move": {"index": "logs", "shard": 1, "from_node": "s-0", "to_node": "s-1"}},
+                ]
+            },
+        )
+        assert calls[4].kwargs["path"] == "/_cluster/health"
+        assert calls[5].kwargs["path"] == "/_all/_search"
+        es.restore_context.assert_called_once_with(token)
+
+    @mock.patch("elasticsearch.Elasticsearch")
+    @pytest.mark.asyncio
+    async def test_query_reroute_fails_with_single_search_node(self, es):
+        es.options.return_value = es
+        es.init_request_context = mock.Mock(return_value=({}, mock.Mock()))
+        es.restore_context = mock.Mock()
+        es.on_request_start = mock.Mock()
+        es.on_request_end = mock.Mock()
+        es.perform_request = mock.AsyncMock(
+            side_effect=[io.BytesIO(b"{}"), io.BytesIO(b'[{"name": "s-0", "node.role": "s"}]')]
+        )
+
+        cfg = config.Config()
+        cfg.add(config.Scope.benchmark, "driver", "serverless.mode", True)
+        query_runner = runner.Query(config=cfg)
+        params = {"operation-type": "search", "index": "_all", "blob-cache-reroute": True, "body": {"query": {"match_all": {}}}}
+
+        with pytest.raises(exceptions.RallyAssertionError, match="at least two search nodes"):
+            async with query_runner:
+                await query_runner(es, params)
+
 
 class TestPutPipelineRunner:
     @mock.patch("elasticsearch.Elasticsearch")
